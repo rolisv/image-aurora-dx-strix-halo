@@ -12,17 +12,21 @@ on:
         type: string
         default: "15 days"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}
+
 jobs:
   cleanup:
     runs-on: ubuntu-latest
+    permissions:
+      packages: write
     steps:
       - name: Prune old GHCR versions and orphaned cosign tags
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
-          packages: "aurora-dx-strix-halo"
           token: ${{ secrets.GHCR_CLEANUP_TOKEN }}
+          packages: "aurora-dx-strix-halo"
           exclude-tags: "latest"
-          delete-tags: "sha256-*.sig,sha256-*.att"
           delete-orphaned-images: true
           older-than: ${{ github.event_name == 'schedule' && '15 days' || inputs.older_than }}
           keep-n-tagged: 5
