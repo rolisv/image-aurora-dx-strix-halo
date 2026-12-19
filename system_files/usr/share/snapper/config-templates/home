@@ -1,0 +1,30 @@
+SUBVOLUME="/var/home"
+FSTYPE="btrfs"
+
+# Allow your user to list/diff without sudo (optional; replace <user>)
+ALLOW_USERS="ro"
+SYNC_ACL="yes"
+
+# Skip empty snapshots and run cleanup automatically
+EMPTY_PRE_POST_CLEANUP="yes"
+EMPTY_PRE_POST_MIN_AGE="1800"
+
+# Manual / numbered snapshot cap
+NUMBER_CLEANUP="yes"
+NUMBER_MIN_AGE="1800"
+NUMBER_LIMIT="10"
+NUMBER_LIMIT_IMPORTANT="5"
+
+# Timeline snapshots: lightweight rolling window
+TIMELINE_CREATE="yes"
+TIMELINE_CLEANUP="yes"
+TIMELINE_MIN_AGE="1800"
+TIMELINE_LIMIT_HOURLY="6"
+TIMELINE_LIMIT_DAILY="7"
+TIMELINE_LIMIT_WEEKLY="2"
+TIMELINE_LIMIT_MONTHLY="0"
+TIMELINE_LIMIT_YEARLY="0"
+
+# Disable background quota checks unless you explicitly configured Btrfs qgroups
+SPACE_LIMIT="0.5"
+FREE_LIMIT="0.2"

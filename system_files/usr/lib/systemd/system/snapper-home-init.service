@@ -1,0 +1,12 @@
+[Unit]
+Description=Initialize snapper config for /var/home once
+After=local-fs.target var-home.mount
+ConditionPathExists=!/etc/snapper/configs/home
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/snapper -c home create-config --template home /var/home
+ExecStart=/usr/bin/systemctl enable --now snapper-timeline.timer snapper-cleanup.timer
+
+[Install]
+WantedBy=multi-user.target
