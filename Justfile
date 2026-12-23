@@ -65,7 +65,7 @@ sudoif command *args:
     function sudoif(){
         if [[ "${UID}" -eq 0 ]]; then
             "$@"
-        elif [[ "$(command -v sudo)" && -n "${SSH_ASKPASS:-}" ]] && [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+        elif [[ "$(command -v sudo)" && -n "${SUDO_ASKPASS:-}" ]] && [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
             sudo --askpass "$@" || exit 1
         elif [[ "$(command -v sudo)" ]]; then
             sudo "$@" || exit 1
@@ -304,9 +304,25 @@ _build-bib $target_image $tag $type $config: (_rootful_load_image target_image t
     #!/usr/bin/env bash
     set -euo pipefail
 
-    args="--type ${type} "
-    args+="--use-librepo=True "
-    args+="--rootfs=btrfs"
+    args=(
+        --type "${type}"
+        --use-librepo=True
+        --rootfs=btrfs
+    )
+
+    if [[ "${type}" == "iso" || "${type}" == "anaconda-iso" ]]; then
+        # Workaround for osbuild/image-builder#2866 (PR #2904):
+        # BIB 89+ looks up anaconda-iso repos by os-release ID only (aurora-45)
+        # instead of ID_LIKE (fedora-45). Note: --force-repo disables GPG checks
+        # for build-time installer repos; remove once BIB ships #2904.
+        version_id="$(sudo podman run --rm --entrypoint /bin/sh "${target_image}:${tag}" \
+            -c '. /usr/lib/os-release && echo "${VERSION_ID}"')"
+        fedora_mirror="https://dl.fedoraproject.org/pub/fedora/linux"
+        args+=(
+            --force-repo "${fedora_mirror}/releases/${version_id}/Everything/$(uname -m)/os/"
+            --force-repo "${fedora_mirror}/updates/${version_id}/Everything/$(uname -m)/"
+        )
+    fi
 
     BUILDTMP=$(mktemp -p "${PWD}" -d -t _build-bib.XXXXXXXXXX)
 
@@ -321,7 +337,7 @@ _build-bib $target_image $tag $type $config: (_rootful_load_image target_image t
       -v $BUILDTMP:/output \
       -v /var/lib/containers/storage:/var/lib/containers/storage \
       "${bib_image}" \
-      ${args} \
+      "${args[@]}" \
       "${target_image}:${tag}"
 
     mkdir -p output
@@ -349,7 +365,7 @@ build-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_build
 
 # Build an ISO virtual machine image
 [group('Build Virtal Machine Image')]
-build-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_build-bib target_image tag "iso" "disk_config/iso.toml")
+build-iso $target_image=("localhost/" + image_name) $tag=default_tag $config="disk_config/iso.toml": && (_build-bib target_image tag "iso" config)
 
 # Rebuild a QCOW2 virtual machine image
 [group('Build Virtal Machine Image')]
@@ -361,7 +377,7 @@ rebuild-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_reb
 
 # Rebuild an ISO virtual machine image
 [group('Build Virtal Machine Image')]
-rebuild-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_rebuild-bib target_image tag "iso" "disk_config/iso.toml")
+rebuild-iso $target_image=("localhost/" + image_name) $tag=default_tag $config="disk_config/iso.toml": && (_rebuild-bib target_image tag "iso" config)
 
 # Run a virtual machine with the specified image type and configuration
 _run-vm $target_image $tag $type $config:
@@ -458,3 +474,57 @@ format:
     fi
     # Run shfmt on all Bash scripts
     find . -iname "*.sh" -type f -exec shfmt --write "{}" ';'
+
+# Validate Kickstart files, TOML syntax, drift against canonical source, and unit tests
+[group('Kickstart')]
+validate-ks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for cmd in python3 ksvalidator; do
+        if ! command -v "${cmd}" &> /dev/null; then
+            echo "${cmd} could not be found. Please install it (e.g. via mise)."
+            exit 1
+        fi
+    done
+    python3 scripts/render-kickstart.py --check
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "${tmp_dir}"' EXIT
+    # Render into a temp directory so validation does not clobber any local-overlay output/kickstart/netinst.ks.
+    python3 scripts/render-kickstart.py \
+        --netinst-out "${tmp_dir}/netinst.ks" \
+        --iso-toml-out "${tmp_dir}/iso.toml"
+    python3 scripts/render-kickstart.py --extract-iso-ks "${tmp_dir}/iso.ks"
+    ksvalidator -v F45 kickstart/aurora-dx-strix-halo.ks
+    ksvalidator -v F45 "${tmp_dir}/netinst.ks"
+    ksvalidator -v F45 "${tmp_dir}/iso.ks"
+    python3 -c 'import pathlib, tomllib; tomllib.loads(pathlib.Path("disk_config/iso.toml").read_text(encoding="utf-8"))'
+    python3 -m unittest scripts/test_kickstart_tools.py
+    echo "Kickstart validation passed."
+
+# Generate gitignored local user overlay (env vars or interactive prompt) and render local installer artifacts
+[group('Kickstart')]
+ks-user-overlay *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for cmd in python3 ksvalidator; do
+        if ! command -v "${cmd}" &> /dev/null; then
+            echo "${cmd} could not be found. Please install it (e.g. via mise)."
+            exit 1
+        fi
+    done
+    python3 scripts/create-ks-user-overlay.py {{ args }}
+    python3 scripts/render-kickstart.py --overlay output/kickstart/local-user.ks
+    tmp_ks="$(mktemp)"
+    trap 'rm -f "${tmp_ks}"' EXIT
+    python3 scripts/render-kickstart.py --iso-toml-out output/kickstart/iso.local.toml --extract-iso-ks "${tmp_ks}"
+    ksvalidator -v F45 output/kickstart/netinst.ks
+    ksvalidator -v F45 "${tmp_ks}"
+    python3 -c 'import pathlib, tomllib; tomllib.loads(pathlib.Path("output/kickstart/iso.local.toml").read_text(encoding="utf-8"))'
+    echo "Rendered and validated local overlay artifacts (output/kickstart/netinst.ks, output/kickstart/iso.local.toml)."
+
+# Run headless QEMU Kickstart unattended install test
+[group('Kickstart')]
+test-kickstart *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash scripts/test-kickstart.sh {{ args }}

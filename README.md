@@ -52,7 +52,47 @@ Reboot after switching.
 
 [`Justfile`](./Justfile) includes `bootc-image-builder` and VM recipes: `build-qcow2`, `rebuild-qcow2`, `run-vm-qcow2`, and `spawn-vm` (along with `raw` and `iso` variants).
 
-> **Note:** `Justfile` and `build-disk.yml` reference `disk_config/iso.toml`, whereas [`disk_config/`](./disk_config/) currently contains `iso-kde.toml` and `iso-gnome.toml` (still pointing to `image-template`). In addition, `build-disk.yml` uses `github.event.repository.name` instead of `IMAGE_NAME`.
+> **Note:** `disk_config/iso-kde.toml` and `disk_config/iso-gnome.toml` still point to `image-template`; the active [`disk_config/iso.toml`](./disk_config/iso.toml) is generated from [`kickstart/aurora-dx-strix-halo.ks`](./kickstart/aurora-dx-strix-halo.ks). In addition, `build-disk.yml` uses `github.event.repository.name` instead of `IMAGE_NAME`.
+
+### Unattended Kickstart & VM Testing
+
+The canonical, secret-free Anaconda Kickstart lives at [`kickstart/aurora-dx-strix-halo.ks`](./kickstart/aurora-dx-strix-halo.ks) and is rendered by [`scripts/render-kickstart.py`](./scripts/render-kickstart.py) into `disk_config/iso.toml` (tracked, secret-free) and gitignored `output/kickstart/netinst.ks` (plus `output/kickstart/iso.local.toml` when an overlay is provided).
+
+- **Validate & run unit tests** (uses `ksvalidator -v F45` from `mise.toml` and does not overwrite local overlays):
+  ```bash
+  just validate-ks
+  ```
+- **Generate a local user overlay** (gitignored, mode `0600`; defaults to `wheel,render`, deferring `nss-altfiles` groups such as `render` to `%post`):
+  ```bash
+  just ks-user-overlay
+  # or with varlock and the secret-free schema:
+  varlock run -p .env.kickstart.schema -- just ks-user-overlay
+  ```
+- **Tier 1 — headless Fedora 45 netinst + QEMU inner loop** (caches and SHA256-verifies the Fedora 45 netinst ISO under `output/test/`, and falls back to a rootless `quay.io/fedora/fedora-minimal:46` Podman image with `lorax-mkksiso` when `mkksiso` is missing from `PATH`):
+  ```bash
+  just test-kickstart
+  # optional local user overlay:
+  just test-kickstart --overlay output/kickstart/local-user.ks
+  ```
+- **Tier 2 — custom BIB `install.iso` & Quickemu smoke test** (requires rootful Podman; `Justfile` includes a temporary `--force-repo` workaround for `osbuild/image-builder#2866` that disables GPG checks on build-time installer repos):
+  ```bash
+  just build-iso
+  # or with a local user overlay:
+  just build-iso localhost/aurora-dx-strix-halo latest output/kickstart/iso.local.toml
+  ```
+  Create gitignored `output/quickemu/aurora-install.conf` (and `mkdir -p output/quickemu/aurora-install`):
+  ```ini
+  guest_os="linux"
+  boot="efi"
+  disk_img="aurora-install/disk.qcow2"
+  iso="../bootiso/install.iso"
+  cpu_cores="4"
+  ram="8G"
+  disk_size="64G"
+  tpm="off"
+  secureboot="off"
+  ```
+  Boot with `quickemu --vm output/quickemu/aurora-install.conf`. After the unattended install finishes, remove or comment out `iso=` and boot the installed disk to verify `bootc status`, `/proc/cmdline` (`iommu=pt`, `ttm.pages_limit=12582912`), `/etc/security/limits.d/99-amdxdna.conf`, `snapper-home-init.service`, `graphical.target`, networking, and Wayland login.
 
 ## CI Workflows
 
